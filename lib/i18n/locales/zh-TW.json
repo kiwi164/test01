@@ -422,7 +422,9 @@
       "doubao": "豆包",
       "openrouter": "OpenRouter",
       "grok": "Grok",
-      "xiaomi": "小米 MiMo"
+      "xiaomi": "小米 MiMo",
+      "bocha": "Bocha",
+      "tavily": "Tavily"
     },
     "providerTypes": {
       "openai": "OpenAI 協定",
