@@ -21,7 +21,9 @@ interface BuiltInTTSVoiceSelectorProps {
 export function BuiltInTTSVoiceSelector({ selectedProviderId }: BuiltInTTSVoiceSelectorProps) {
   const { t } = useI18n();
   const ttsVoice = useSettingsStore((state) => state.ttsVoice);
+  const ttsProvidersConfig = useSettingsStore((state) => state.ttsProvidersConfig);
   const activeProviderId = useSettingsStore((state) => state.ttsProviderId);
+  const setTTSProviderConfig = useSettingsStore((state) => state.setTTSProviderConfig);
   const setTTSProvider = useSettingsStore((state) => state.setTTSProvider);
   const setTTSVoice = useSettingsStore((state) => state.setTTSVoice);
 
@@ -44,8 +46,18 @@ export function BuiltInTTSVoiceSelector({ selectedProviderId }: BuiltInTTSVoiceS
       <Select
         value={effectiveVoice}
         onValueChange={(voice) => {
+          const voiceInfo = ttsProvider.voices.find((item) => item.id === voice);
+          const compatibleModel = voiceInfo?.compatibleModels?.[0];
+          const currentModel = ttsProvidersConfig[selectedProviderId]?.modelId;
+
           if (selectedProviderId !== activeProviderId) {
             setTTSProvider(selectedProviderId);
+          }
+          if (
+            compatibleModel &&
+            (!currentModel || !voiceInfo?.compatibleModels?.includes(currentModel))
+          ) {
+            setTTSProviderConfig(selectedProviderId, { modelId: compatibleModel });
           }
           setTTSVoice(voice);
         }}
