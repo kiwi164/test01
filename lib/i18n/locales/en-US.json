@@ -443,6 +443,7 @@
       "openai": "OpenAI",
       "anthropic": "Claude",
       "google": "Gemini",
+      "bedrock": "Amazon Bedrock",
       "deepseek": "DeepSeek",
       "qwen": "Qwen",
       "kimi": "Kimi",
@@ -462,7 +463,8 @@
     "providerTypes": {
       "openai": "OpenAI Protocol",
       "anthropic": "Claude Protocol",
-      "google": "Gemini Protocol"
+      "google": "Gemini Protocol",
+      "bedrock": "Amazon Bedrock"
     },
     "modelCount": "models",
     "modelSingular": "model",

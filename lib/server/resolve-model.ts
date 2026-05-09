@@ -63,7 +63,7 @@ export async function resolveModel(params: {
     apiKey,
     baseUrl,
     proxy,
-    providerType: params.providerType as 'openai' | 'anthropic' | 'google' | undefined,
+    providerType: params.providerType as 'openai' | 'anthropic' | 'bedrock' | 'google' | undefined,
   });
 
   return {
