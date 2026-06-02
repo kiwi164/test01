@@ -4,6 +4,7 @@
  * Supports multiple AI providers through Vercel AI SDK:
  * - OpenAI (native)
  * - Anthropic Claude (native)
+ * - Amazon Bedrock (native)
  * - Google Gemini (native)
  * - MiniMax (Anthropic-compatible, recommended by official)
  * - OpenAI-compatible providers (DeepSeek, Qwen, Kimi, GLM, SiliconFlow, Doubao, Tencent, Xiaomi, Lemonade, etc.)
@@ -27,6 +28,7 @@
 
 import { createOpenAI } from '@ai-sdk/openai';
 import { createAnthropic } from '@ai-sdk/anthropic';
+import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import type { LanguageModel } from 'ai';
 import type {
@@ -250,6 +252,56 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
             defaultEnabled: false,
           },
         },
+      },
+    ],
+  },
+
+  bedrock: {
+    id: 'bedrock',
+    name: 'Amazon Bedrock',
+    type: 'bedrock',
+    requiresApiKey: false,
+    models: [
+      {
+        id: 'us.anthropic.claude-sonnet-4-6',
+        name: 'Claude Sonnet 4.6 (Bedrock)',
+        contextWindow: 200000,
+        outputWindow: 128000,
+        capabilities: { streaming: true, tools: true, vision: true },
+      },
+      {
+        id: 'us.anthropic.claude-opus-4-7',
+        name: 'Claude Opus 4.7 (Bedrock)',
+        contextWindow: 1000000,
+        outputWindow: 128000,
+        capabilities: { streaming: true, tools: true, vision: true },
+      },
+      {
+        id: 'us.amazon.nova-pro-v1:0',
+        name: 'Amazon Nova Pro',
+        contextWindow: 300000,
+        outputWindow: 5000,
+        capabilities: { streaming: true, tools: true, vision: true },
+      },
+      {
+        id: 'us.amazon.nova-lite-v1:0',
+        name: 'Amazon Nova Lite',
+        contextWindow: 300000,
+        outputWindow: 5000,
+        capabilities: { streaming: true, tools: true, vision: true },
+      },
+      {
+        id: 'us.amazon.nova-micro-v1:0',
+        name: 'Amazon Nova Micro',
+        contextWindow: 128000,
+        outputWindow: 5000,
+        capabilities: { streaming: true, tools: true, vision: false },
+      },
+      {
+        id: 'us.meta.llama3-3-70b-instruct-v1:0',
+        name: 'Llama 3.3 70B Instruct (Bedrock)',
+        contextWindow: 128000,
+        capabilities: { streaming: true, tools: true, vision: false },
       },
     ],
   },
@@ -1284,6 +1336,31 @@ function normalizeMiniMaxAnthropicBaseUrl(
   return `${trimmed}/anthropic/v1`;
 }
 
+function resolveBedrockRegion(): string {
+  return (
+    process.env.BEDROCK_REGION ||
+    process.env.AWS_REGION ||
+    process.env.AWS_DEFAULT_REGION ||
+    'us-east-1'
+  );
+}
+
+function createBedrockCredentialProvider(): () => Promise<{
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+}> {
+  return async () => {
+    const { fromNodeProviderChain } = await import('@aws-sdk/credential-providers');
+    const credentials = await fromNodeProviderChain()();
+    return {
+      accessKeyId: credentials.accessKeyId,
+      secretAccessKey: credentials.secretAccessKey,
+      sessionToken: credentials.sessionToken,
+    };
+  };
+}
+
 function shouldUseOpenAIResponsesApi(providerId: ProviderId, modelId: string): boolean {
   if (providerId !== 'openai') return false;
 
@@ -1460,6 +1537,17 @@ export function getModel(config: ModelConfig): ModelWithInfo {
 
       const anthropic = createAnthropic(anthropicOptions);
       model = anthropic.chat(config.modelId);
+      break;
+    }
+
+    case 'bedrock': {
+      const bedrock = createAmazonBedrock({
+        apiKey: effectiveApiKey || undefined,
+        region: resolveBedrockRegion(),
+        baseURL: effectiveBaseUrl,
+        credentialProvider: createBedrockCredentialProvider(),
+      });
+      model = bedrock(config.modelId);
       break;
     }
 
