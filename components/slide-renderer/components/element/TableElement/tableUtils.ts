@@ -27,7 +27,8 @@ export function getTextStyle(style?: TableCellStyle): CSSProperties {
 /**
  * Format text: convert \n to <br/> and spaces to &nbsp;
  */
-export function formatText(text: string): string {
+export function formatText(text: unknown): string {
+  if (typeof text !== 'string') return '';
   return text.replace(/\n/g, '<br/>').replace(/ /g, '&nbsp;');
 }
 
@@ -47,8 +48,8 @@ export function getHiddenCells(data: TableCell[][]): Set<string> {
       }
 
       const cell = data[rowIdx][colIdx];
-      const colspan = cell.colspan ?? 1;
-      const rowspan = cell.rowspan ?? 1;
+      const colspan = Number.isFinite(cell?.colspan) && cell.colspan > 0 ? cell.colspan : 1;
+      const rowspan = Number.isFinite(cell?.rowspan) && cell.rowspan > 0 ? cell.rowspan : 1;
 
       if (colspan > 1 || rowspan > 1) {
         for (let r = 0; r < rowspan; r++) {
