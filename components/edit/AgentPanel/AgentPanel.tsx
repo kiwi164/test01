@@ -1,0 +1,295 @@
+'use client';
+
+/**
+ * MAIC Agent — editor AI sidebar (right rail), "Edit with AI" Cursor-style
+ * surface per the OpenMAIC AgentSidebar design board:
+ * - user messages are right-aligned solid-violet bubbles (radius 14/14/4/14);
+ * - assistant output is full-width markdown with design-language tool cards in
+ *   chronological order;
+ * - the composer is a bordered shell with a violet focus glow, an @-context
+ *   chip for the active scene, horizontally-scrolling quick-prompt chips, and a
+ *   square violet send button.
+ * Only design aspects with real V0 backing are implemented — the model picker,
+ * Agent/Ask mode, checkpoints/Restore, reasoning blocks and per-element @-chips
+ * from the board are intentionally omitted (no runtime support yet).
+ * Wiring (ExternalStore over the pi AgentEvent SSE stream) lives in
+ * use-agent-runtime.
+ */
+import { useCallback, useRef, useState } from 'react';
+import {
+  AssistantRuntimeProvider,
+  ComposerPrimitive,
+  MessagePrimitive,
+  ThreadPrimitive,
+  useMessage,
+} from '@assistant-ui/react';
+import {
+  ArrowUp,
+  AtSign,
+  ChevronDown,
+  PanelRightClose,
+  PanelRightOpen,
+  Sparkles,
+  Square,
+} from 'lucide-react';
+import { useAgentRuntime } from '@/lib/agent/client/use-agent-runtime';
+import { useI18n } from '@/lib/hooks/use-i18n';
+import { MarkdownText } from './markdown-text';
+import { RegenerateSceneActionsUI } from './regenerate-tool-ui';
+
+const MIN_WIDTH = 320;
+const MAX_WIDTH = 640;
+const DEFAULT_WIDTH = 384;
+
+/** Quick-prompt chip i18n keys — one tap prefills the composer with the localized
+ *  text (user reviews, then sends). */
+const QUICK_PROMPT_KEYS = [
+  'edit.agent.quickRegenerate',
+  'edit.agent.quickColloquial',
+  'edit.agent.quickAnalogy',
+];
+
+function UserMessage() {
+  return (
+    <MessagePrimitive.Root className="flex justify-end">
+      {/* Solid brand-violet bubble, right-aligned, with a tail toward the user
+          (radius 14/14/4/14) — per the design board's .ae-user. */}
+      <div className="min-w-0 max-w-[88%] rounded-[14px] rounded-br-[4px] bg-primary px-3.5 py-2 text-[13px] leading-relaxed text-white [overflow-wrap:anywhere]">
+        <MessagePrimitive.Parts />
+      </div>
+    </MessagePrimitive.Root>
+  );
+}
+
+function ThinkingIndicator() {
+  // Cursor-style shimmer label instead of bouncing dots — the bright band
+  // sweeps across "Thinking…" while we wait for the first streamed token.
+  return <span className="ai-thinking-shimmer text-[13px] font-medium">Thinking…</span>;
+}
+
+function AssistantMessage() {
+  const { t } = useI18n();
+  // Return a primitive (string), not a fresh object — useMessage is backed by
+  // useSyncExternalStore which compares snapshots by Object.is, so a new object
+  // literal each render would loop forever ("Maximum update depth exceeded").
+  // Running with nothing yet → "thinking"; finished with nothing (user hit Stop
+  // before any token) → "stopped"; otherwise render the parts.
+  const phase = useMessage((m) => {
+    const hasContent = m.content.some(
+      (p) => (p.type === 'text' && p.text.length > 0) || p.type === 'tool-call',
+    );
+    if (hasContent) return 'content';
+    return m.status?.type === 'running' ? 'thinking' : 'stopped';
+  });
+
+  return (
+    <MessagePrimitive.Root className="min-w-0">
+      {phase === 'thinking' ? (
+        <ThinkingIndicator />
+      ) : phase === 'stopped' ? (
+        <span className="text-[12px] text-muted-foreground/60">{t('edit.agent.stopped')}</span>
+      ) : (
+        <div className="min-w-0 space-y-2 text-[13px] leading-[1.6] text-foreground/90">
+          <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+        </div>
+      )}
+    </MessagePrimitive.Root>
+  );
+}
+
+export function AgentPanel({ scene }: { scene?: { id: string; title: string } }) {
+  const { t } = useI18n();
+  const runtime = useAgentRuntime({ scene });
+
+  // Drag-to-resize from the left edge (pointer capture, direct DOM write).
+  const railRef = useRef<HTMLElement>(null);
+  const [width, setWidth] = useState(DEFAULT_WIDTH);
+  const dragRef = useRef<{
+    startX: number;
+    startW: number;
+    lastW: number;
+    pointerId: number;
+  } | null>(null);
+
+  const onResizeStart = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const startW = railRef.current?.getBoundingClientRect().width ?? width;
+      dragRef.current = { startX: e.clientX, startW, lastW: startW, pointerId: e.pointerId };
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* best effort */
+      }
+      document.body.style.cursor = 'col-resize';
+    },
+    [width],
+  );
+  const onResizeMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || e.pointerId !== d.pointerId) return;
+    const next = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, d.startW + (d.startX - e.clientX)));
+    d.lastW = next;
+    if (railRef.current) railRef.current.style.width = `${next}px`;
+  }, []);
+  const onResizeEnd = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || e.pointerId !== d.pointerId) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* may already be released */
+    }
+    setWidth(d.lastW);
+    dragRef.current = null;
+    document.body.style.cursor = '';
+  }, []);
+
+  const [collapsed, setCollapsed] = useState(false);
+
+  // Collapsed: a slim rail with the brand mark — click anywhere to reopen. The
+  // runtime stays alive in useAgentRuntime, so the conversation is preserved.
+  if (collapsed) {
+    return (
+      <aside
+        onClick={() => setCollapsed(false)}
+        title={t('edit.agent.expand')}
+        className="group/rail relative flex h-full w-11 shrink-0 cursor-pointer flex-col items-center gap-3 border-l border-gray-100 bg-white/80 pt-3 backdrop-blur-xl transition-colors hover:bg-violet-50/40 dark:border-gray-800 dark:bg-slate-900/80 dark:hover:bg-violet-500/5 shadow-[-2px_0_24px_rgba(0,0,0,0.02)]"
+      >
+        <span className="grid size-8 place-items-center rounded-lg text-[#5b1fa8] transition-colors group-hover/rail:bg-violet-100/70 dark:text-violet-300 dark:group-hover/rail:bg-violet-500/15">
+          <PanelRightOpen className="size-4" />
+        </span>
+        <Sparkles className="size-4 text-[#5b1fa8]/80 dark:text-violet-300/80" />
+        <span className="mt-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-[#5b1fa8]/70 [writing-mode:vertical-rl] dark:text-violet-300/70">
+          Edit with AI
+        </span>
+      </aside>
+    );
+  }
+
+  return (
+    <aside
+      ref={railRef}
+      style={{ width }}
+      // Mirrors SlideNavRail's surface (white/translucent glass, soft hairline,
+      // faint side shadow) so the two rails read as one chrome family.
+      className="relative flex h-full shrink-0 flex-col border-l border-gray-100 bg-white/80 backdrop-blur-xl dark:border-gray-800 dark:bg-slate-900/80 shadow-[-2px_0_24px_rgba(0,0,0,0.02)]"
+    >
+      <div
+        onPointerDown={onResizeStart}
+        onPointerMove={onResizeMove}
+        onPointerUp={onResizeEnd}
+        onPointerCancel={onResizeEnd}
+        className="group absolute left-0 top-0 bottom-0 z-10 w-1.5 cursor-col-resize touch-none transition-colors hover:bg-violet-400/30 active:bg-violet-500/50 dark:hover:bg-violet-500/30"
+      >
+        <div className="absolute left-0.5 top-1/2 h-8 w-0.5 -translate-y-1/2 rounded-full bg-gray-300 transition-colors group-hover:bg-violet-400 dark:bg-gray-600 dark:group-hover:bg-violet-500" />
+      </div>
+
+      {/* Header — "Edit with AI" with a violet sparkles mark (design .ae-head). */}
+      <header className="flex h-10 shrink-0 items-center gap-2 border-b border-gray-100 px-4 pl-5 dark:border-gray-800">
+        <Sparkles className="size-3.5 text-[#5b1fa8] dark:text-violet-300" />
+        <span className="text-[13px] font-semibold text-[#5b1fa8] dark:text-violet-300">
+          Edit with AI
+        </span>
+        <button
+          type="button"
+          onClick={() => setCollapsed(true)}
+          title={t('edit.agent.collapse')}
+          aria-label={t('edit.agent.collapse')}
+          className="ml-auto grid size-7 place-items-center rounded-md text-muted-foreground/55 transition-colors hover:bg-muted hover:text-foreground"
+        >
+          <PanelRightClose className="size-4" />
+        </button>
+      </header>
+
+      <AssistantRuntimeProvider runtime={runtime}>
+        <RegenerateSceneActionsUI />
+
+        <ThreadPrimitive.Root className="relative flex min-h-0 flex-1 flex-col">
+          <ThreadPrimitive.Viewport className="flex-1 space-y-6 overflow-y-auto px-4 py-5 scroll-smooth">
+            <ThreadPrimitive.Empty>
+              <div className="mx-auto mt-14 flex max-w-[260px] flex-col items-center text-center">
+                <p className="text-sm font-medium text-foreground">{t('edit.agent.emptyTitle')}</p>
+                <p className="mt-1.5 text-[12px] leading-relaxed text-muted-foreground">
+                  {t('edit.agent.emptyHint')}
+                </p>
+              </div>
+            </ThreadPrimitive.Empty>
+
+            <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+          </ThreadPrimitive.Viewport>
+
+          <ThreadPrimitive.ScrollToBottom className="absolute bottom-2 left-1/2 grid size-7 -translate-x-1/2 place-items-center rounded-full border border-border bg-background text-muted-foreground shadow-sm transition-opacity hover:text-foreground disabled:pointer-events-none disabled:opacity-0">
+            <ChevronDown className="size-4" />
+          </ThreadPrimitive.ScrollToBottom>
+
+          {/* Composer (design .ae-composer): quick chips → bordered input shell
+              with an @-scene context chip and a square violet send. */}
+          <div className="px-3 pb-3 pt-1">
+            <div className="scrollbar-hide mb-2 flex gap-1.5 overflow-x-auto pb-0.5">
+              {QUICK_PROMPT_KEYS.map((key) => {
+                const label = t(key);
+                return (
+                  <ThreadPrimitive.Suggestion
+                    key={key}
+                    prompt={label}
+                    method="replace"
+                    className="shrink-0 whitespace-nowrap rounded-full border border-border bg-muted/50 px-2.5 py-1 text-[11.5px] text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground"
+                  >
+                    {label}
+                  </ThreadPrimitive.Suggestion>
+                );
+              })}
+            </div>
+
+            <ComposerPrimitive.Root className="rounded-[10px] border border-border bg-card shadow-sm transition-[border-color,box-shadow] focus-within:border-violet-400 focus-within:ring-[3px] focus-within:ring-violet-500/10 dark:focus-within:ring-violet-500/20">
+              {scene?.title ? (
+                <div className="px-2 pt-2">
+                  <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-violet-200 bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-[#5b1fa8] dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-300">
+                    <AtSign className="size-3 shrink-0 text-violet-500" />
+                    <span className="truncate">{scene.title}</span>
+                  </span>
+                </div>
+              ) : null}
+
+              {/* minRows/maxRows are react-textarea-autosize's real knobs (its
+                  height measurement breaks when fighting `rows`/max-h classes). */}
+              <ComposerPrimitive.Input
+                minRows={1}
+                maxRows={6}
+                autoFocus
+                placeholder={t('edit.agent.placeholder')}
+                className="block w-full resize-none bg-transparent px-3 pb-1 pt-2 text-[13px] leading-5 text-foreground outline-none placeholder:text-muted-foreground/50"
+              />
+
+              <div className="flex items-center px-2 pb-2 pt-0.5">
+                {/* Send while idle; Stop while a response streams. Stop calls the
+                    thread runtime's cancelRun → our onCancel aborts the fetch. */}
+                <ThreadPrimitive.If running={false}>
+                  <ComposerPrimitive.Send className="ml-auto grid size-[30px] shrink-0 place-items-center rounded-lg bg-primary text-white transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground/50">
+                    <ArrowUp className="size-4" />
+                  </ComposerPrimitive.Send>
+                </ThreadPrimitive.If>
+                <ThreadPrimitive.If running>
+                  <button
+                    type="button"
+                    aria-label={t('edit.agent.stop')}
+                    onClick={() => {
+                      try {
+                        runtime.thread.cancelRun();
+                      } catch {
+                        /* no run to cancel */
+                      }
+                    }}
+                    className="ml-auto grid size-[30px] shrink-0 place-items-center rounded-lg bg-primary text-white transition-colors hover:opacity-90"
+                  >
+                    <Square className="size-3 fill-current" />
+                  </button>
+                </ThreadPrimitive.If>
+              </div>
+            </ComposerPrimitive.Root>
+          </div>
+        </ThreadPrimitive.Root>
+      </AssistantRuntimeProvider>
+    </aside>
+  );
+}
